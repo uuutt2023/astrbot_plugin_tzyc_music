@@ -197,6 +197,36 @@ class SenderPayloadTest(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(base64.b64decode(field.removeprefix("base64://")), payload)
 
+    async def test_video_failure_reports_path_mapping_hint(self):
+        event = _support.Event()
+        event.bot = mock.AsyncMock()
+        event.bot.send_private_msg.side_effect = RuntimeError(
+            "ActionFailed retcode=100, "
+            "wording=\"ENOENT: no such file or directory, "
+            "realpath '/AstrBot/data/x.mp4'\""
+        )
+        with mock.patch.dict(os.environ, {"PATH_CONVERT": ""}):
+            with self.assertRaises(RuntimeError) as ctx:
+                await SongSender({"send_timeout": 5}).try_video(
+                    event, "/AstrBot/data/x.mp4"
+                )
+        self.assertIn("ENOENT", str(ctx.exception))
+        self.assertIn("PATH_CONVERT", str(ctx.exception))
+
+    async def test_video_success_sends_video_segment_with_mapped_path(self):
+        event = _support.Event()
+        event.bot = mock.AsyncMock()
+        with mock.patch.dict(os.environ, {"PATH_CONVERT": "/source=>/guest"}):
+            with mock.patch.object(
+                Path, "resolve", return_value=Path("/source/x.cover.mp4")
+            ):
+                await SongSender({"send_timeout": 5}).try_video(
+                    event, "/source/x.cover.mp4"
+                )
+        seg = event.bot.send_private_msg.call_args.kwargs["message"]
+        self.assertEqual(seg[0]["type"], "video")
+        self.assertEqual(seg[0]["data"]["file"], "file:///guest/x.cover.mp4")
+
     async def test_url_needs_no_local_file(self):
         event = _support.Event()
         event.bot = mock.AsyncMock()

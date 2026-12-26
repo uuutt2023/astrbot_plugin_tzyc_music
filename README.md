@@ -102,7 +102,8 @@ QQ 里直接分享的网易云 / QQ 音乐小程序卡片在消息里是 OneBot 
 - 视频参数 `card_video_fps`（默认 2）、`card_video_max_width`（默认 1920）、`card_video_max_height`（默认 1080）均可在配置里调整；
 - 卡片本身是 QQ 音乐（`y.qq.com` / `c6.y.qq.com`）时，本插件只支持网易云，会回复一条可读的「暂不支持」提示；
 - 提取失败、歌曲详情获取失败、音频下载失败都只发可读提示并记录日志，不阻塞后续消息；
-- 视频发送与语音/文件共用 `PATH_CONVERT` 路径映射与 `send_timeout`；视频独占一条消息（协议端要求 video 不能与其他段同条）。
+- 视频发送与语音/文件共用 `PATH_CONVERT` 路径映射与 `send_timeout`；视频独占一条消息（协议端要求 video 不能与其他段同条）；
+- 如果协议端进程看不到 AstrBot 的缓存目录（日志出现 `retcode=100` + `ENOENT realpath`），视频会被判失败并降级，文件/语音也同样发不出：按下方「Docker 与跨系统发送」给 AstrBot 进程设置 `PATH_CONVERT=源绝对目录=>协议端绝对目录`，并确保该目录为双方共享挂载。
 
 实现来源：卡片 URL 提取与封面+音频视频合成分别移植自 [astrbot_plugin_music_parser](https://github.com/uuutt2023/astrbot_plugin_music_parser)（MIT，uuutt2023）的 `core/link_extractor.py` 与 `core/video_synthesizer.py`（`fix/v0.3.15-send-pipeline` 分支），本插件不直接 import 其模块，详见 `core/card_extractor.py`、`core/card_video.py` 顶部注释。
 

@@ -116,17 +116,19 @@ def _as_card_dict(data) -> Optional[dict]:
 
 
 def extract_urls_from_card_data(msg_data) -> list[str]:
-    """从单个 Json 段的 data 字段中提取音乐 URL（已过白名单，按出现顺序去重）。"""
+    """从单个 Json 段的 data 字段中提取第一个通过白名单的音乐 URL。
+
+    一张卡片里 meta.music 的 jumpUrl / musicUrl / shareUrl 常指向同一首歌、
+    只是查询参数不同（如 ts-wakeup / uct2）。这里与 music_parser 一致，
+    按优先级只取第一个，避免把一张卡片误计成多张卡片。
+    """
     card = _as_card_dict(msg_data)
     if not isinstance(card, dict):
         return []
-    urls: list[str] = []
     for url in _candidate_urls(card.get("meta") or {}):
-        if not _is_music_url(url):
-            continue
-        if url not in urls:
-            urls.append(url)
-    return urls
+        if _is_music_url(url):
+            return [url]
+    return []
 
 
 def extract_card_music_links(event) -> list[CardMusicLink]:

@@ -21,6 +21,26 @@ from astrbot.api.message_components import Plain, Record
 from .ncm_api import PlayInfo, Song
 
 
+_PATH_HINT_MARKERS = ("ENOENT", "no such file", "realpath")
+
+
+def path_mapping_hint(exc: Exception) -> str:
+    """协议端读不到本地路径时，给出 PATH_CONVERT 的可操作提示。
+
+    AstrBot 与协议端分属不同容器/宿主时，本地绝对路径在协议端不存在
+    （典型报错 retcode=100 + ENOENT realpath '...'）。已有映射但仍报
+    路径类错误，也提示检查映射是否覆盖该目录并已共享挂载。
+    """
+    text = str(exc)
+    mapped = bool(os.environ.get("PATH_CONVERT", "").strip())
+    if mapped and not any(marker in text for marker in _PATH_HINT_MARKERS):
+        return ""
+    return (
+        "；协议端可能读取不到 AstrBot 的本地路径：请为 AstrBot 进程设置 "
+        "PATH_CONVERT=源绝对目录=>协议端绝对目录（并确保共享挂载）"
+    )
+
+
 def _windows_path(path: str) -> bool:
     return bool(ntpath.splitdrive(path)[0]) or path.startswith("\\\\")
 
@@ -223,9 +243,15 @@ class SongSender:
             )
             seg = {"type": "video", "data": {"file": file_uri(guest)}}
             logger.debug(f"[ncm_player] 视频本地引用: {file_uri(guest)}")
-            await asyncio.wait_for(
-                self._bot_send(bot, event, [seg]), timeout=self.send_timeout
-            )
+            try:
+                await asyncio.wait_for(
+                    self._bot_send(bot, event, [seg]), timeout=self.send_timeout
+                )
+            except Exception as exc:
+                hint = path_mapping_hint(exc)
+                if hint:
+                    raise RuntimeError(f"{exc}{hint}") from exc
+                raise
             return
         try:
             from astrbot.api.message_components import Video

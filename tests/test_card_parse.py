@@ -8,6 +8,7 @@
 import importlib
 import io
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -94,6 +95,25 @@ class CardExtractorTests(unittest.TestCase):
             types.SimpleNamespace(text="no data attr"),
         ]
         self.assertEqual(card_extractor.extract_card_music_links(event), [])
+
+    def test_multiple_music_urls_in_one_card_count_as_one(self):
+        # 一张卡片里 jumpUrl / musicUrl / detail_1 常指向同一首歌、查询参数不同。
+        event = Event()
+        event.components = [
+            card_component(
+                {
+                    "music": {
+                        "jumpUrl": "https://y.music.163.com/m/song?id=123&a=1",
+                        "musicUrl": "https://y.music.163.com/m/song?id=123&b=2",
+                    },
+                    "detail_1": {"qqdocurl": "https://music.163.com/song?id=123"},
+                }
+            )
+        ]
+        links = card_extractor.extract_card_music_links(event)
+        self.assertEqual(len(links), 1)
+        # 优先取 meta.music.jumpUrl（第一个候选）
+        self.assertIn("a=1", links[0].url)
 
     def test_event_without_get_messages_is_safe(self):
         class Bare:
@@ -250,6 +270,40 @@ class CardParseFlowTests(unittest.IsolatedAsyncioTestCase):
 
         self.plugin._render_playing_card.assert_not_awaited()
         event.bot.send_private_msg.assert_awaited_once()
+
+    async def test_video_payload_uses_path_convert_mapping(self):
+        self.cfg["enable_card_video_parse"] = True
+        self.cfg["card_parse_mode"] = "video"
+        self.plugin.api.fetch_song_detail = AsyncMock(return_value=self.song)
+        self.plugin.api.fetch_bytes = AsyncMock(return_value=None)
+        audio = self.data / "song.mp3"
+        audio.write_bytes(b"audio")
+        play = api_module.PlayInfo(
+            url="https://example.test/a.mp3", ext="mp3", source="outer"
+        )
+        self.plugin.api.iter_play_info = lambda *args, **kwargs: _aiter([play])
+        self.plugin._download = AsyncMock(return_value=str(audio))
+        self.plugin.sender.send = AsyncMock(return_value="语音")
+        event = Event()
+        event.bot = AsyncMock()
+        event.components = [netease_card()]
+        source = str(Path(self.data).resolve())
+
+        async def fake_synth(**kwargs):
+            Path(kwargs["output_path"]).write_bytes(b"mp4" * 1024)
+            return True, "bytes"
+
+        with patch.object(
+            main_module, "synthesize_cover_audio_video", side_effect=fake_synth
+        ), patch.dict(os.environ, {"PATH_CONVERT": f"{source}=>/shared/astrbot"}):
+            await self.plugin.auto_parse(event)
+
+        payload = event.bot.send_private_msg.call_args.kwargs["message"]
+        file_field = payload[0]["data"]["file"]
+        self.assertTrue(
+            file_field.startswith("file:///shared/astrbot/cache/"), file_field
+        )
+        self.assertTrue(file_field.endswith(".cover.mp4"), file_field)
 
     async def test_video_synthesis_failure_degrades_to_audio(self):
         self.cfg["enable_card_video_parse"] = True
