@@ -44,9 +44,13 @@ class Event:
     def __init__(self):
         self.messages = []
         self.stopped = False
+        self.components = []
 
     def stop_event(self):
         self.stopped = True
+
+    def get_messages(self):
+        return self.components
 
     def plain_result(self, text):
         return text
@@ -113,7 +117,7 @@ _astbot_api_event.filter = sys.modules["astrbot.api.event.filter"]
 _module(
     "astrbot.api.message_components",
     **dict.fromkeys(
-        ["Image", "Plain", "Record", "Node", "Nodes"],
+        ["Image", "Plain", "Record", "Video", "Node", "Nodes"],
         Component,
     ),
 )

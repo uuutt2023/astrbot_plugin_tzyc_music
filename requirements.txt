@@ -1,3 +1,5 @@
 aiohttp
 Pillow
 typst>=0.13
+# 可选：card_parse_mode=video 需要系统 ffmpeg（非 pip 依赖）；
+# 未安装时自动降级为音频模式，或自行 pip install imageio-ffmpeg 作为替代

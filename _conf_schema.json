@@ -147,6 +147,41 @@
         "type": "bool",
         "default": true
     },
+    "enable_card_video_parse": {
+        "description": "解析音乐分享卡片（小程序）",
+        "hint": "开启后识别 OneBot Json 段里的网易云 / QQ 音乐分享卡片并自动解析；关闭时行为与原来完全一致（链接自动解析仍只出图不播放）。默认关闭",
+        "type": "bool",
+        "default": false
+    },
+    "card_parse_mode": {
+        "description": "分享卡片解析输出方式",
+        "hint": "audio=下载音频并按 send_mode 发送；video=合成封面+音频 mp4 视频发送，失败自动降级 audio（需要 ffmpeg）；link=只出卡片图+直链，不下载音频",
+        "type": "string",
+        "options": [
+            "audio",
+            "video",
+            "link"
+        ],
+        "default": "audio"
+    },
+    "card_video_fps": {
+        "description": "卡片视频帧率（fps）",
+        "hint": "静态封面视频 1-2 fps 足够，范围 1-30",
+        "type": "int",
+        "default": 2
+    },
+    "card_video_max_width": {
+        "description": "卡片视频最大宽度",
+        "hint": "视频宽度上限（按封面比例缩放，不裁切，居中黑边）",
+        "type": "int",
+        "default": 1920
+    },
+    "card_video_max_height": {
+        "description": "卡片视频最大高度",
+        "hint": "视频高度上限（按封面比例缩放）",
+        "type": "int",
+        "default": 1080
+    },
     "typst_enabled": {
         "description": "使用 Typst 排版卡片",
         "hint": "开启后用 Typst 排版选歌/播放/热评三张卡（文字基线更整齐）；Typst 不可用或排版失败时自动回落 Pillow，CD 美学不变。关闭则始终使用 Pillow",

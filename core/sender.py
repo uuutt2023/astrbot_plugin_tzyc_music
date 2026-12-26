@@ -204,6 +204,38 @@ class SongSender:
         }
         await asyncio.wait_for(self._bot_send(bot, event, [seg]), timeout=15)
 
+    # ---------- 视频（分享卡片视频模式） ----------
+
+    async def try_video(self, event: AstrMessageEvent, video_path: str) -> None:
+        """发送合成视频，成功返回 None，失败抛异常。
+
+        视频在 QQ 客户端是独立消息：协议端拒绝 video 与其他段同条发送
+        （SnowLuma assertVideoSendPolicy），所以这里始终只发视频段本身。
+        路径换算与语音/文件共用 to_guest_path；aiocqhttp 平台直连原生 API，
+        其他平台退回 AstrBot 的 Video 组件。
+        """
+        bot = self._raw_bot(event)
+        path = str(Path(video_path).resolve())
+        if bot is not None:
+            guest = to_guest_path(
+                path,
+                str(self.cfg.get("guest_path_style", "")),
+            )
+            seg = {"type": "video", "data": {"file": file_uri(guest)}}
+            logger.debug(f"[ncm_player] 视频本地引用: {file_uri(guest)}")
+            await asyncio.wait_for(
+                self._bot_send(bot, event, [seg]), timeout=self.send_timeout
+            )
+            return
+        try:
+            from astrbot.api.message_components import Video
+        except ImportError as exc:  # pragma: no cover - 老版本宿主无 Video
+            raise RuntimeError("当前平台不支持视频发送") from exc
+        await asyncio.wait_for(
+            event.send(event.chain_result([Video(file=path)])),
+            timeout=self.send_timeout,
+        )
+
     # ---------- 入口：按发送模式分发 ----------
 
     async def send(

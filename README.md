@@ -87,6 +87,25 @@
 - 解析只出图、**不自动播放**，避免一条分享链接就占了播放队列；想听再用「点歌」指令；
 - 误触发多时可用 `auto_parse_enabled` 关闭。
 
+## 音乐分享卡片解析（可选，默认关闭）
+
+QQ 里直接分享的网易云 / QQ 音乐小程序卡片在消息里是 OneBot 的 `Json` 段，`message_str` 通常没有链接，上面的链接自动解析识别不到。打开 `enable_card_video_parse` 后，插件会额外检查消息链里的 `Json` 段，只识别**音乐域名白名单**内的卡片（普通小程序、公众号、新闻卡片静默忽略），提取 URL 后复用本插件现有的音源回退与发送链路：
+
+| `card_parse_mode` | 行为 |
+| --- | --- |
+| `audio`（默认） | 解析歌曲 → 现有的下载 / 音源回退 / `send_mode` 发送，和 `/直接点歌` 一致 |
+| `video` | 强制下载本地音频，用封面 + 音频合成 mp4 视频（独立一条消息）发送；**合成或发送失败自动降级到 `audio` 模式**并写 warning 日志 |
+| `link` | 只发卡片图 + 歌曲链接，不下载音频（与现有链接自动解析一致） |
+
+- 开关默认关闭：关闭时不读取 `Json` 段，链接自动解析仍只出图不播放，行为与之前完全一致；
+- `video` 模式需要系统里有 `ffmpeg`（或已安装 `imageio-ffmpeg`）。**未在 `requirements.txt` 新增 pip 依赖**，缺 ffmpeg 时自动降级为 `audio`，不会静默引入重依赖；
+- 视频参数 `card_video_fps`（默认 2）、`card_video_max_width`（默认 1920）、`card_video_max_height`（默认 1080）均可在配置里调整；
+- 卡片本身是 QQ 音乐（`y.qq.com` / `c6.y.qq.com`）时，本插件只支持网易云，会回复一条可读的「暂不支持」提示；
+- 提取失败、歌曲详情获取失败、音频下载失败都只发可读提示并记录日志，不阻塞后续消息；
+- 视频发送与语音/文件共用 `PATH_CONVERT` 路径映射与 `send_timeout`；视频独占一条消息（协议端要求 video 不能与其他段同条）。
+
+实现来源：卡片 URL 提取与封面+音频视频合成分别移植自 [astrbot_plugin_music_parser](https://github.com/uuutt2023/astrbot_plugin_music_parser)（MIT，uuutt2023）的 `core/link_extractor.py` 与 `core/video_synthesizer.py`（`fix/v0.3.15-send-pipeline` 分支），本插件不直接 import 其模块，详见 `core/card_extractor.py`、`core/card_video.py` 顶部注释。
+
 ## Typst 卡片排版
 
 v1.6.0 起，选歌 / 播放 / 热评三张卡改由 Typst 排版：文字基线、行距、圆角和渐变交给排版引擎算，比 Pillow 手搓的更整齐。
@@ -136,6 +155,9 @@ API 账号与网页账号的会员信息独立，VIP 查询异常不覆盖已确
 | `send_play_card` / `send_comment_card` / `send_lyrics_forward` | `true` | 播放卡片、热评、歌词开关 |
 | `enable_keyword_listen` | `true` | 关键词点歌开关 |
 | `auto_parse_enabled` | `true` | 网易云链接自动解析开关 |
+| `enable_card_video_parse` | `false` | 音乐分享卡片（OneBot Json 段）解析开关，关闭时行为不变 |
+| `card_parse_mode` | `audio` | 卡片解析输出：`audio` 音频；`video` 封面+音频 mp4（失败降级 audio，需 ffmpeg）；`link` 只出图+链接 |
+| `card_video_fps` / `card_video_max_width` / `card_video_max_height` | `2` / `1920` / `1080` | 卡片视频帧率与最大宽高 |
 | `typst_enabled` | `true` | 用 Typst 排版卡片，失败自动回落 Pillow |
 | `typst_ppi` | `144` | Typst 导出密度，越高越清晰、体积越大 |
 | `typst_timeout` | `60` | 单张卡片排版超时秒数，超时回落 Pillow |
@@ -215,6 +237,7 @@ python -m unittest discover -s tests -t . -v
 - 本插件采用 [MIT](LICENSE)。
 - 卡片排版方案移植自 [astrbot_plugin_blue_protocol](https://github.com/uuutt2023/astrbot_plugin_blue_protocol)（MIT，Copyright (c) 2026 uuutt）：Typst 隔离编译进程、字体解析和本地排版部分直接移植，模板与卡片样式为本插件自行编写。移植部分保留原版权声明。
 - 网易云链接自动解析的行为参考 [astrbot_plugin_media_parser](https://github.com/drdon1234/astrbot_plugin_media_parser)（AGPL-3.0）。**本插件的解析层为独立实现，未复制其任何代码**，因此本插件仍为 MIT；如需使用该插件，请遵守它的 AGPL-3.0 条款。
+- 分享卡片（OneBot Json 段）URL 提取与「封面 + 音频合成 mp4 视频」移植自 [astrbot_plugin_music_parser](https://github.com/uuutt2023/astrbot_plugin_music_parser)（MIT，Copyright (c) 2026 uuutt，`fix/v0.3.15-send-pipeline` 分支的 `core/link_extractor.py` / `core/video_synthesizer.py`），已按本插件结构裁剪，顶部注释保留来源说明。
 - 内置服务下载自 [NeteaseCloudMusicApiEnhanced/api-enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)，固定版本 [v4.40.1](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/releases/tag/v4.40.1)。本次依据其公开接口独立实现客户端和进程管理；仓库不打包其二进制。
 - 上游 [v4.40.1/LICENSE](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/blob/v4.40.1/LICENSE) 原文如下：
 

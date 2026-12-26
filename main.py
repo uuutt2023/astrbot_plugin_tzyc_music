@@ -7,6 +7,8 @@ import time
 import uuid
 from pathlib import Path
 
+import aiohttp
+
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Image, Node, Nodes, Plain
@@ -23,6 +25,8 @@ except ImportError:  # pragma: no cover - 兼容更早/更晚的 AstrBot
     from astrbot.core.star.filter.event_message_type import EventMessageType
 
 from .core.auth import cookie_keys, has_music_u, normalize_cookie
+from .core.card_extractor import CardMusicLink, extract_card_music_links
+from .core.card_video import synthesize_cover_audio_video
 from .core.ncm_api import (
     NetEaseAPI,
     PlaybackTrace,
@@ -401,10 +405,20 @@ class NcmPlayerPlugin(Star):
         except Exception as e:
             logger.warning(f"[ncm_player] 登录失效提示发送失败: {e}")
 
-    async def _play(self, event: AstrMessageEvent, song: Song) -> str:
-        """取播放地址 → 下载（如需）→ 播放卡片 → 发送 → 热评/歌词。返回结果描述"""
+    async def _play(
+        self, event: AstrMessageEvent, song: Song, *, prefer_video: bool = False
+    ) -> str:
+        """取播放地址 → 下载（如需）→ 播放卡片 → 发送 → 热评/歌词。返回结果描述
+
+        prefer_video=True 时（分享卡片 video 模式）：强制下载本地音频，尝试合成
+        封面+音频 mp4 并以视频发送；合成或发送失败自动降级回原有的音频发送链路，
+        降级路径会写 warning 日志。
+        """
         quality = normalize_quality(self.cfg.get("quality", "exhigh"))
         load_mode = str(self.cfg.get("load_mode", "file"))
+        if prefer_video:
+            # 视频合成必须有本地音频，不能走不下载的 url 载入方式。
+            load_mode = "file"
         trace = PlaybackTrace()
         play = None
         audio_path = None
@@ -427,11 +441,14 @@ class NcmPlayerPlugin(Star):
             await event.send(event.plain_result(f"{message}\n{song.page_url}"))
             return message
         play.fallback_reason = trace.summary
+        video_path: Path | None = None
+        method: str | None = None
         try:
             await self._notify_login_invalid(event)
 
-            # 播放卡片图（CD + 歌名；VIP 歌曲按下载来源标红/灰 VIP 框）
-            if self.cfg.get("send_play_card", True):
+            # 播放卡片图（CD + 歌名；VIP 歌曲按下载来源标红/灰 VIP 框）。
+            # 视频模式由合成视频承载封面，只发视频气泡，不再额外发卡片图。
+            if self.cfg.get("send_play_card", True) and not prefer_video:
                 try:
                     vip_mark = ""
                     if play.is_vip_song or trace.trial:
@@ -447,12 +464,35 @@ class NcmPlayerPlugin(Star):
                     await event.send(event.chain_result([Image.fromFileSystem(card)]))
                 except Exception as e:
                     logger.warning(f"[ncm_player] 播放卡片发送失败: {e}")
-            method = await self.sender.send(event, song, play, audio_path)
+            if prefer_video:
+                video_path, synth_reason = await self._synthesize_card_video(
+                    song, audio_path
+                )
+                if video_path is not None:
+                    try:
+                        await self.sender.try_video(event, str(video_path))
+                        method = "视频"
+                    except Exception as e:
+                        logger.warning(
+                            f"[ncm_player] 卡片视频发送失败，降级到音频模式："
+                            f"《{song.name}》（{type(e).__name__}: {e}）"
+                        )
+                else:
+                    logger.warning(
+                        f"[ncm_player] 卡片视频合成失败，降级到音频模式："
+                        f"《{song.name}》（{synth_reason}）"
+                    )
+            if method is None:
+                method = await self.sender.send(event, song, play, audio_path)
         finally:
             # 发送失败或取消仍安排清理，给协议端保留读取本地文件的时间。
             if audio_path:
                 asyncio.get_running_loop().call_later(
                     120, self._expire_audio, Path(audio_path)
+                )
+            if video_path is not None:
+                asyncio.get_running_loop().call_later(
+                    120, self._expire_audio, Path(video_path)
                 )
 
         # 热评卡片 + 歌词合并转发（独立于歌曲发送，失败互不影响）
@@ -467,6 +507,34 @@ class NcmPlayerPlugin(Star):
             result += f"（回退：{play.fallback_reason}）"
         self._last_playback = f"歌曲 {song.id}：{result}"
         return result
+
+    async def _synthesize_card_video(
+        self, song: Song, audio_path: str | None
+    ) -> tuple[Path | None, str]:
+        """封面 + 音频合成 mp4。返回 (路径, 失败原因)；失败时路径为 None。"""
+        if not audio_path or not Path(audio_path).exists():
+            return None, "无本地音频，无法合成视频"
+        cover = None
+        if song.pic_url:
+            cover = await self.api.fetch_bytes(song.pic_url)
+        output = self.cache_dir / f"{song.id}_{uuid.uuid4().hex[:8]}.cover.mp4"
+        try:
+            ok, info = await synthesize_cover_audio_video(
+                audio_path=Path(audio_path),
+                cover_bytes=cover,
+                output_path=output,
+                fps=int(self.cfg.get("card_video_fps", 2) or 2),
+                max_width=int(self.cfg.get("card_video_max_width", 1920) or 1920),
+                max_height=int(self.cfg.get("card_video_max_height", 1080) or 1080),
+            )
+        except Exception as e:
+            logger.warning(f"[ncm_player] 卡片视频合成异常: {type(e).__name__}: {e}")
+            return None, f"{type(e).__name__}: {e}"
+        if not ok:
+            return None, info
+        # 与下载中的音频一样受缓存清理保护，发送期间不被 /网易云清理缓存 删掉。
+        self._active_downloads.add(output)
+        return output, info
 
     # ---------- LLM 工具 ----------
 
@@ -528,6 +596,100 @@ class NcmPlayerPlugin(Star):
 
         result = await self._play(event, song)
         return f"已完成点歌：{result}"
+
+    # ---------- 分享卡片解析（可选，enable_card_video_parse；默认关闭） ----------
+
+    def _card_parse_mode(self) -> str:
+        mode = str(self.cfg.get("card_parse_mode", "audio") or "audio").strip().lower()
+        return mode if mode in ("audio", "video", "link") else "audio"
+
+    async def _resolve_short_music_url(self, url: str) -> str:
+        """163cn.tv 短链跟随重定向拿到带歌曲 id 的落地址；失败返回空串。"""
+        if "163cn.tv" not in (url or "").lower():
+            return ""
+        try:
+            async with self.api.session.get(
+                url,
+                proxy=self.api.proxy,
+                allow_redirects=True,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                return str(resp.url)
+        except Exception as e:
+            logger.warning(f"[ncm_player] 短链解析失败: {e}")
+            return ""
+
+    async def _handle_card_music_link(
+        self, event: AstrMessageEvent, card: CardMusicLink
+    ) -> None:
+        """处理一条来自 Json 卡片的音乐分享链接；失败只发可读提示，不抛出。"""
+        if card.platform != "netease":
+            logger.info(
+                f"[ncm_player] 收到非网易云音乐卡片（{card.platform}），暂不支持解析"
+            )
+            await event.send(
+                event.plain_result(
+                    "识别到 QQ 音乐分享卡片，但本插件目前仅支持网易云音乐，无法解析。"
+                )
+            )
+            return
+
+        links = extract_links(card.url)
+        if not links:
+            resolved = await self._resolve_short_music_url(card.url)
+            links = extract_links(resolved) if resolved else []
+        if not links:
+            logger.info(f"[ncm_player] 卡片链接未识别到网易云歌曲/歌单: {card.url[:80]}")
+            await event.send(
+                event.plain_result("无法解析该分享卡片（未识别到网易云歌曲链接）。")
+            )
+            return
+
+        link = links[0]
+        mode = self._card_parse_mode()
+        logger.info(
+            f"[ncm_player] 分享卡片解析: kind={link.kind} id={link.ident} mode={mode}"
+        )
+        if mode == "link" or link.kind != "song":
+            # link 模式只出卡片图+链接，不下载音频；歌单卡片也复用现有出图逻辑。
+            try:
+                await self._handle_ncm_link(event, link)
+            except Exception as e:
+                logger.warning(f"[ncm_player] 分享卡片出图失败: {e}")
+                await event.send(event.plain_result("无法解析该分享卡片，请稍后重试。"))
+            return
+
+        song = await self.api.fetch_song_detail(int(link.ident))
+        if not song:
+            logger.info(f"[ncm_player] 分享卡片歌曲详情获取失败: id={link.ident}")
+            await event.send(
+                event.plain_result(
+                    "无法解析该分享卡片：歌曲信息获取失败，链接可能已失效。"
+                )
+            )
+            return
+        try:
+            result = await self._play(event, song, prefer_video=(mode == "video"))
+            logger.info(f"[ncm_player] 分享卡片点歌完成：{result}")
+        except Exception as e:
+            logger.warning(f"[ncm_player] 分享卡片播放失败: {type(e).__name__}: {e}")
+            await event.send(event.plain_result("无法解析该分享卡片，请稍后重试。"))
+
+    async def _handle_card_links(
+        self, event: AstrMessageEvent, cards: list[CardMusicLink]
+    ) -> None:
+        """处理一条消息里识别到的音乐分享卡片（只处理第一个）。"""
+        card = cards[0]
+        if len(cards) > 1:
+            logger.info(
+                f"[ncm_player] 消息含 {len(cards)} 个音乐卡片，只处理第一个: "
+                f"{card.url[:80]}"
+            )
+        try:
+            await self._handle_card_music_link(event, card)
+        except Exception as e:
+            logger.warning(f"[ncm_player] 分享卡片处理异常: {type(e).__name__}: {e}")
+            await event.send(event.plain_result("无法解析该分享卡片。"))
 
     # ---------- 自动解析（网易云链接） ----------
 
@@ -594,11 +756,23 @@ class NcmPlayerPlugin(Star):
         这里只做**识别与出图**，不代替点歌：解析完仍然引导用户用「点歌」指令播放，
         免得一条链接就把用户的播放队列占了。
         """
+        raw = (event.message_str or "").strip()
+        if raw.startswith("/"):
+            return  # 指令交给对应 command 处理
+
+        # 可选：音乐分享卡片（OneBot Json 段）。默认关闭；关闭时不读 Json 段，
+        # 行为与原来完全一致（下面仍只解析 message_str 里的网易云链接并出图）。
+        if self.cfg.get("enable_card_video_parse", False):
+            cards = extract_card_music_links(event)
+            if cards:
+                event.stop_event()
+                await self._handle_card_links(event, cards)
+                return
+
         if not self.cfg.get("auto_parse_enabled", True):
             return
-        raw = (event.message_str or "").strip()
-        if not raw or raw.startswith("/"):
-            return  # 指令交给对应 command 处理
+        if not raw:
+            return
         links = extract_links(raw)
         if not links:
             return
